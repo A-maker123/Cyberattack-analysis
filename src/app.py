@@ -4,6 +4,7 @@ import re
 import time
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -123,6 +124,44 @@ st.caption(
     "dataset's year field."
 )
 st.dataframe(completeness_table, hide_index=True)
+
+chart_data = completeness_table[["Year", "Total records"]].copy()
+chart_data["Year"] = chart_data["Year"].replace({"2026": "2026 (partial)"})
+year_order = chart_data["Year"].tolist()
+
+annual_totals = chart_data.set_index("Year")["Total records"]
+records_2024 = int(annual_totals.loc["2024"])
+records_2025 = int(annual_totals.loc["2025"])
+percent_change = (records_2025 - records_2024) / records_2024 * 100
+
+records_by_year_chart = (
+    alt.Chart(chart_data)
+    .mark_bar()
+    .encode(
+        x=alt.X(
+            "Year:N",
+            sort=year_order,
+            title="Dataset year",
+            axis=alt.Axis(labelAngle=0, labelOverlap=False),
+        ),
+        y=alt.Y(
+            "Total records:Q",
+            title="Number of records",
+            scale=alt.Scale(zero=True),
+        ),
+        tooltip=[
+            alt.Tooltip("Year:N", title="Dataset year"),
+            alt.Tooltip("Total records:Q", title="Records", format=",d"),
+        ],
+    )
+    .properties(title="Cyber Event Records by Dataset Year")
+)
+st.altair_chart(records_by_year_chart, use_container_width=True)
+st.caption(
+    f"Dataset records increased from {records_2024:,} in 2024 to "
+    f"{records_2025:,} in 2025, a {percent_change:.1f}% increase. "
+    "Multiple records may belong to one campaign."
+)
 
 st.subheader("Original Dataset")
 
