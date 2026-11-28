@@ -8,6 +8,13 @@ import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+from sklearn.tree import DecisionTreeClassifier
 from scipy.stats import chi2_contingency
 
 st.set_page_config(
@@ -456,6 +463,151 @@ st.caption(
     f"({unknown_industry_row['Change (percentage points)']:+.1f} percentage "
     "points). Because one campaign can contribute multiple records, "
     "independence of rows cannot be verified; inference is exploratory."
+)
+
+st.subheader("Model comparison")
+
+model_classes = ["Exploitive", "Disruptive", "Mixed"]
+excluded_target_counts = (
+    study_subset.loc[~study_subset["event_type"].isin(model_classes), "event_type"]
+    .astype("string")
+    .fillna("Missing target")
+    .value_counts()
+)
+eligible_model_data = study_subset.loc[
+    study_subset["event_type"].isin(model_classes)
+].copy()
+eligible_model_data["year"] = pd.to_numeric(
+    eligible_model_data["year"], errors="coerce"
+)
+model_predictors = ["industry", "actor_type", "year"]
+categorical_predictors = ["industry", "actor_type"]
+numeric_predictors = ["year"]
+train_data = eligible_model_data[
+    eligible_model_data["year"].between(2014, 2023)
+]
+test_data = eligible_model_data[eligible_model_data["year"].eq(2024)]
+
+st.caption(
+    f"Eligible modeling records: {len(eligible_model_data):,} "
+    f"(proposal expected 7,129). Excluded target counts: "
+    f"{excluded_target_counts.to_dict()} (proposal expected 75 Undetermined). "
+    "Records with Undetermined industry remain eligible when event_type is "
+    "known. Predictors confirmed from the CSV: industry, actor_type, and "
+    "numeric year."
+)
+
+model_class_counts = pd.DataFrame(
+    {
+        "Training records (2014–2023)": train_data["event_type"]
+        .value_counts()
+        .reindex(model_classes, fill_value=0),
+        "2024 test records": test_data["event_type"]
+        .value_counts()
+        .reindex(model_classes, fill_value=0),
+    }
+).rename_axis("Event type").reset_index()
+st.write("Train and test counts by class")
+st.dataframe(model_class_counts, hide_index=True)
+
+model_random_seed = 405
+
+
+def make_model_preprocessor():
+    return ColumnTransformer(
+        transformers=[
+            (
+                "categorical",
+                Pipeline(
+                    steps=[
+                        ("imputer", SimpleImputer(strategy="most_frequent")),
+                        (
+                            "onehot",
+                            OneHotEncoder(handle_unknown="ignore"),
+                        ),
+                    ]
+                ),
+                categorical_predictors,
+            ),
+            ("numeric", "passthrough", numeric_predictors),
+        ]
+    )
+
+
+models = {
+    "Decision tree baseline": DecisionTreeClassifier(
+        max_depth=5, random_state=model_random_seed
+    ),
+    "Random forest": RandomForestClassifier(
+        n_estimators=200,
+        max_features="sqrt",
+        random_state=model_random_seed,
+        n_jobs=-1,
+    ),
+}
+model_results = {}
+model_confusion_matrices = {}
+
+for model_name, estimator in models.items():
+    model_pipeline = Pipeline(
+        steps=[
+            ("preprocessor", make_model_preprocessor()),
+            ("model", estimator),
+        ]
+    )
+    model_pipeline.fit(
+        train_data[model_predictors], train_data["event_type"]
+    )
+    predictions = model_pipeline.predict(test_data[model_predictors])
+    model_results[model_name] = {
+        "Accuracy": accuracy_score(test_data["event_type"], predictions),
+        "Macro F1": f1_score(
+            test_data["event_type"],
+            predictions,
+            labels=model_classes,
+            average="macro",
+        ),
+    }
+    model_confusion_matrices[model_name] = confusion_matrix(
+        test_data["event_type"], predictions, labels=model_classes
+    )
+
+st.write("Model comparison on held-out 2024 records")
+st.dataframe(pd.DataFrame(model_results).T.round(3), use_container_width=True)
+st.caption(
+    "Both models use the same records and class order. Categorical imputers "
+    "and one-hot encoders are fit on training data only; unseen test categories "
+    "are ignored. Settings: seed=405, decision tree max_depth=5, random forest "
+    "n_estimators=200, max_features='sqrt', n_jobs=-1. The 2024 records were "
+    "not used for tuning or model selection."
+)
+
+for model_name, matrix in model_confusion_matrices.items():
+    confusion_table = pd.DataFrame(
+        matrix, index=model_classes, columns=model_classes
+    )
+    confusion_table.index.name = "Actual"
+    confusion_table.columns.name = "Predicted"
+    st.write(f"{model_name} confusion matrix")
+    st.dataframe(confusion_table.reset_index(), hide_index=True)
+    st.caption(
+        f"Rows are actual classes and columns are predicted classes. "
+        f"Matrix total: {int(matrix.sum()):,} of {len(test_data):,} eligible "
+        "2024 test records."
+    )
+
+most_misclassified = {}
+for model_name, matrix in model_confusion_matrices.items():
+    row_errors = matrix.sum(axis=1) - np.diag(matrix)
+    most_misclassified[model_name] = model_classes[int(row_errors.argmax())]
+st.markdown(
+    f"On the held-out 2024 records, the decision tree had the higher accuracy "
+    f"({model_results['Decision tree baseline']['Accuracy']:.3f}), while the "
+    f"random forest had the higher macro F1 "
+    f"({model_results['Random forest']['Macro F1']:.3f}). The class most often "
+    f"misclassified was Disruptive for both models. These results are "
+    "descriptive and exploratory because related records from one campaign may "
+    "not be independent."
 )
 
 st.subheader("Supplemental: How Did Attack Types Change from 2024 to 2025?")
