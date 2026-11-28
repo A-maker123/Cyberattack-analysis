@@ -72,6 +72,58 @@ if not DATA_PATH.exists():
 
 data = load_data(DATA_PATH)
 
+st.subheader("Report date completeness by year")
+
+report_date_present = data["reported_date"].notna() & data["reported_date"].astype(
+    "string"
+).str.strip().ne("")
+completeness_data = pd.DataFrame(
+    {
+        "year": pd.to_numeric(data["year"], errors="coerce"),
+        "report_date_present": report_date_present,
+    }
+)
+
+completeness_table = (
+    completeness_data.groupby("year", dropna=False)
+    .agg(
+        total_records=("report_date_present", "size"),
+        records_with_report_date=("report_date_present", "sum"),
+    )
+    .reset_index()
+)
+completeness_table["records_missing_report_date"] = (
+    completeness_table["total_records"]
+    - completeness_table["records_with_report_date"]
+)
+completeness_table["percent_with_report_date"] = (
+    completeness_table["records_with_report_date"]
+    / completeness_table["total_records"]
+    * 100
+).round(1)
+completeness_table = completeness_table.sort_values(
+    "year", na_position="last"
+).reset_index(drop=True)
+completeness_table["year"] = completeness_table["year"].astype("Int64").astype(
+    "string"
+)
+completeness_table["year"] = completeness_table["year"].fillna("Unknown year")
+completeness_table = completeness_table.rename(
+    columns={
+        "year": "Year",
+        "total_records": "Total records",
+        "records_with_report_date": "Records with a report date",
+        "records_missing_report_date": "Records missing a report date",
+        "percent_with_report_date": "Percent with a report date",
+    }
+)
+
+st.caption(
+    "This table measures report date availability for records grouped by the "
+    "dataset's year field."
+)
+st.dataframe(completeness_table, hide_index=True)
+
 st.subheader("Original Dataset")
 
 col1, col2 = st.columns(2)
