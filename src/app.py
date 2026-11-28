@@ -165,7 +165,300 @@ st.caption(
     "because the dataset snapshot is dated October 30, 2026."
 )
 
-st.subheader("How Did Attack Types Change from 2024 to 2025?")
+st.header("Changes in Reported Cyber Incidents Across US Industries")
+st.write(
+    "Primary analysis of how reported cyber incident records were represented "
+    "across U.S. industries from 2014 through 2024."
+)
+
+study_country_field = "country"
+study_country_value = "United States of America"
+study_year_field = "year"
+study_subset = data.loc[
+    data[study_country_field].eq(study_country_value)
+    & pd.to_numeric(data[study_year_field], errors="coerce").between(2014, 2024)
+].copy()
+expected_study_rows = 7_204
+
+if len(study_subset) != expected_study_rows:
+    st.warning(
+        f"The proposal expected {expected_study_rows:,} rows, but the study "
+        f"subset contains {len(study_subset):,}. Country field: "
+        f"`{study_country_field}`; filter value: `{study_country_value}`; "
+        f"actual count: {len(study_subset):,}."
+    )
+else:
+    st.caption(
+        f"Study subset: {len(study_subset):,} records, matching the proposal. "
+        f"Country field: `{study_country_field}` = `{study_country_value}`; "
+        f"dataset years: 2014–2024."
+    )
+
+study_analysis = pd.DataFrame(
+    {
+        "year": pd.to_numeric(study_subset[study_year_field], errors="coerce"),
+        "industry": study_subset["industry"]
+        .astype("string")
+        .str.strip()
+        .replace("", pd.NA)
+        .fillna("Unknown industry"),
+    }
+)
+industry_counts = (
+    study_analysis.groupby(["year", "industry"]).size().unstack(fill_value=0)
+)
+industry_counts = industry_counts.sort_index()
+if "Unknown industry" not in industry_counts.columns:
+    industry_counts["Unknown industry"] = 0
+industry_totals = industry_counts.sum(axis=1)
+industry_shares = industry_counts.div(industry_totals, axis=0) * 100
+
+industry_count_long = (
+    industry_counts.rename_axis(index="Year", columns="Industry")
+    .stack()
+    .rename("Count")
+    .reset_index()
+)
+industry_share_long = (
+    industry_shares.rename_axis(index="Year", columns="Industry")
+    .stack()
+    .rename("Share (%)")
+    .reset_index()
+)
+industry_summary = industry_count_long.merge(
+    industry_share_long, on=["Year", "Industry"]
+)
+industry_summary["Count"] = industry_summary["Count"].astype(int)
+industry_summary["Share (%)"] = industry_summary["Share (%)"].round(1)
+
+st.write("Industry counts and shares")
+st.dataframe(industry_summary, hide_index=True)
+st.caption(
+    "Each year's share uses all U.S. study records in that year as the "
+    "denominator, including records with an unknown industry. "
+    f"Industry counts sum to the yearly totals: {industry_totals.to_dict()}."
+)
+
+top_industries = industry_counts.sum().sort_values(ascending=False).head(5).index.tolist()
+line_data = (
+    industry_shares[top_industries]
+    .rename_axis("Year")
+    .reset_index()
+    .melt(id_vars="Year", var_name="Industry", value_name="Share (%)")
+)
+industry_share_chart = (
+    alt.Chart(line_data)
+    .mark_line(point=True)
+    .encode(
+        x=alt.X("Year:O", title="Dataset year"),
+        y=alt.Y(
+            "Share (%):Q",
+            title="Share of U.S. study records (%)",
+            scale=alt.Scale(zero=True),
+        ),
+        color=alt.Color("Industry:N", title="Industry"),
+        tooltip=[
+            alt.Tooltip("Year:O", title="Dataset year"),
+            alt.Tooltip("Industry:N", title="Industry"),
+            alt.Tooltip("Share (%):Q", title="Share (%)", format=".1f"),
+        ],
+    )
+    .properties(title="Annual Industry Representation in the Database")
+)
+st.altair_chart(industry_share_chart, use_container_width=True)
+
+health_care_2014_share = industry_shares.loc[
+    2014, "Health Care and Social Assistance"
+]
+health_care_2024_share = industry_shares.loc[
+    2024, "Health Care and Social Assistance"
+]
+st.caption(
+    "The chart measures representation in the database, not the incidence of "
+    "all cyberattacks. Health Care and Social Assistance increased from "
+    f"{health_care_2014_share:.1f}% of study records in 2014 to "
+    f"{health_care_2024_share:.1f}% in 2024 "
+    f"({health_care_2024_share - health_care_2014_share:+.1f} percentage points)."
+)
+st.caption(
+    "Industry field used: `industry`. Five plotted industries: "
+    + ", ".join(top_industries)
+    + "."
+)
+
+st.subheader("How did U.S. industry shares change between periods?")
+
+period_labels = ["2014–2018", "2019–2024"]
+study_analysis["period"] = np.select(
+    [study_analysis["year"].between(2014, 2018), study_analysis["year"].between(2019, 2024)],
+    period_labels,
+    default="Unknown period",
+)
+period_counts = (
+    study_analysis.groupby(["industry", "period"])
+    .size()
+    .unstack(fill_value=0)
+    .reindex(columns=period_labels, fill_value=0)
+)
+if "Unknown industry" not in period_counts.index:
+    period_counts.loc["Unknown industry"] = 0
+period_counts = period_counts.sort_index()
+period_totals = period_counts.sum(axis=0)
+period_shares = period_counts.div(period_totals, axis=1) * 100
+
+period_comparison = pd.DataFrame(
+    {
+        "Industry": period_counts.index,
+        "2014–2018 count": period_counts[period_labels[0]].astype(int).to_numpy(),
+        "2014–2018 share (%)": period_shares[period_labels[0]].to_numpy(),
+        "2019–2024 count": period_counts[period_labels[1]].astype(int).to_numpy(),
+        "2019–2024 share (%)": period_shares[period_labels[1]].to_numpy(),
+    }
+)
+period_comparison["Change (percentage points)"] = (
+    period_comparison["2019–2024 share (%)"]
+    - period_comparison["2014–2018 share (%)"]
+)
+period_comparison = period_comparison.sort_values(
+    "Change (percentage points)", ascending=False
+).reset_index(drop=True)
+
+unknown_industry_has_records = (
+    period_comparison.loc[
+        period_comparison["Industry"] == "Unknown industry",
+        ["2014–2018 count", "2019–2024 count"],
+    ].to_numpy().sum()
+    > 0
+)
+if not unknown_industry_has_records:
+    period_display = period_comparison[
+        period_comparison["Industry"] != "Unknown industry"
+    ].copy()
+else:
+    period_display = period_comparison.copy()
+
+named_industries = period_comparison[
+    ~period_comparison["Industry"].isin(["Unknown industry", "Undetermined"])
+]
+largest_period_gain = named_industries.iloc[0]
+largest_period_loss = named_industries.iloc[-1]
+unknown_industry_row = period_comparison[
+    period_comparison["Industry"] == "Unknown industry"
+].iloc[0]
+
+percentage_columns = [
+    "2014–2018 share (%)",
+    "2019–2024 share (%)",
+    "Change (percentage points)",
+]
+period_display[percentage_columns] = period_display[percentage_columns].round(1)
+st.dataframe(period_display, hide_index=True)
+st.caption(
+    f"Verified period totals: {period_totals[period_labels[0]]:,} records in "
+    f"{period_labels[0]} and {period_totals[period_labels[1]]:,} in "
+    f"{period_labels[1]}, totaling {period_totals.sum():,}. Counts and the "
+    "unrounded shares sum to each period total and 100%, respectively."
+)
+st.caption(
+    "Blank or whitespace-only industry values are labeled `Unknown industry` "
+    "and are hidden here because they have zero records in both periods. "
+    "`Undetermined` is a recorded industry value, so it remains visible and "
+    "is included in both period totals and the statistical test."
+)
+
+period_test_counts = period_counts.loc[period_counts.sum(axis=1) > 0]
+period_pearson_statistic, period_pearson_p_value, period_degrees_freedom, (
+    period_expected_array
+) = chi2_contingency(period_test_counts.to_numpy(), correction=False)
+period_expected_counts = pd.DataFrame(
+    period_expected_array,
+    index=period_test_counts.index,
+    columns=period_test_counts.columns,
+)
+period_smallest_expected = period_expected_counts.to_numpy().min()
+period_expected_below_5 = int((period_expected_counts.to_numpy() < 5).sum())
+period_expected_below_1 = int((period_expected_counts.to_numpy() < 1).sum())
+
+st.markdown(
+    "**Null hypothesis:** The industry distribution is the same in the "
+    f"{period_labels[0]} and {period_labels[1]} periods. Industry and period "
+    "are categorical variables."
+)
+st.write("Expected counts under the null hypothesis")
+st.dataframe(
+    period_expected_counts.round(1)
+    .rename_axis("Industry")
+    .reset_index(),
+    hide_index=True,
+)
+st.caption(
+    f"Smallest expected count: {period_smallest_expected:.3f}. "
+    f"Expected-count cells below 5: {period_expected_below_5}; below 1: "
+    f"{period_expected_below_1}."
+)
+
+if period_expected_below_5 == 0:
+    period_test_method = "Pearson's chi-square test without continuity correction"
+    period_test_statistic = period_pearson_statistic
+    period_p_value = period_pearson_p_value
+else:
+    try:
+        from scipy.stats import MonteCarloMethod
+
+        period_monte_carlo_result = chi2_contingency(
+            period_test_counts.to_numpy(),
+            correction=False,
+            method=MonteCarloMethod(
+                n_resamples=10_000, rng=np.random.default_rng(405)
+            ),
+        )
+    except (ImportError, TypeError, ValueError):
+        period_test_method = "Pearson's chi-square test (expected counts too small)"
+        period_test_statistic = period_pearson_statistic
+        period_p_value = period_pearson_p_value
+    else:
+        period_test_method = "Fixed-margin Monte Carlo test (10,000 resamples)"
+        period_test_statistic = period_monte_carlo_result.statistic
+        period_p_value = period_monte_carlo_result.pvalue
+
+period_cramers_v = (
+    period_test_statistic / period_test_counts.to_numpy().sum()
+) ** 0.5
+st.write(f"Method used: {period_test_method}.")
+if period_expected_below_5 == 0:
+    st.write(
+        f"Chi-square statistic: {period_test_statistic:.3f}; degrees of "
+        f"freedom: {period_degrees_freedom}; p value: {period_p_value:.3g}; "
+        f"Cramér's V: {period_cramers_v:.3f}."
+    )
+else:
+    st.write(
+        f"Chi-square statistic: {period_test_statistic:.3f}; degrees of "
+        f"freedom: not reported for the Monte Carlo test; p value: "
+        f"{period_p_value:.3g}; Cramér's V: {period_cramers_v:.3f}."
+    )
+
+st.markdown(
+    f"The largest named-industry gain was **{largest_period_gain['Industry']}**, "
+    f"from {largest_period_gain['2014–2018 share (%)']:.1f}% to "
+    f"{largest_period_gain['2019–2024 share (%)']:.1f}% "
+    f"({largest_period_gain['Change (percentage points)']:+.1f} percentage "
+    f"points). The largest named-industry loss was "
+    f"**{largest_period_loss['Industry']}**, from "
+    f"{largest_period_loss['2014–2018 share (%)']:.1f}% to "
+    f"{largest_period_loss['2019–2024 share (%)']:.1f}% "
+    f"({largest_period_loss['Change (percentage points)']:+.1f} percentage "
+    "points)."
+)
+st.caption(
+    f"Unknown industry changed from {unknown_industry_row['2014–2018 share (%)']:.1f}% "
+    f"to {unknown_industry_row['2019–2024 share (%)']:.1f}% "
+    f"({unknown_industry_row['Change (percentage points)']:+.1f} percentage "
+    "points). Because one campaign can contribute multiple records, "
+    "independence of rows cannot be verified; inference is exploratory."
+)
+
+st.subheader("Supplemental: How Did Attack Types Change from 2024 to 2025?")
 
 attack_type = data["event_type"].astype("string").str.strip()
 attack_type = attack_type.replace("", pd.NA).fillna("Unknown / missing")
@@ -209,7 +502,7 @@ attack_comparison[["2024 share (%)", "2025 share (%)", "Change (percentage point
 
 st.dataframe(attack_comparison, hide_index=True)
 
-st.subheader("Statistical analysis")
+st.subheader("Supplemental: Statistical analysis")
 st.markdown(
     "**Null hypothesis:** The distribution of event types among dataset records "
     "is the same in 2024 and 2025. Year and event type are categorical "
