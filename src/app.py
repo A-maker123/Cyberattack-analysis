@@ -126,7 +126,6 @@ st.caption(
 st.dataframe(completeness_table, hide_index=True)
 
 chart_data = completeness_table[["Year", "Total records"]].copy()
-chart_data["Year"] = chart_data["Year"].replace({"2026": "2026 (partial)"})
 year_order = chart_data["Year"].tolist()
 
 annual_totals = chart_data.set_index("Year")["Total records"]
@@ -142,7 +141,7 @@ records_by_year_chart = (
             "Year:N",
             sort=year_order,
             title="Dataset year",
-            axis=alt.Axis(labelAngle=0, labelOverlap=False),
+            axis=alt.Axis(labelAngle=-45, labelOverlap=False),
         ),
         y=alt.Y(
             "Total records:Q",
@@ -160,8 +159,53 @@ st.altair_chart(records_by_year_chart, use_container_width=True)
 st.caption(
     f"Dataset records increased from {records_2024:,} in 2024 to "
     f"{records_2025:,} in 2025, a {percent_change:.1f}% increase. "
-    "Multiple records may belong to one campaign."
+    "Multiple records may belong to one campaign. The 2026 bar is partial "
+    "because the dataset snapshot is dated October 30, 2026."
 )
+
+st.subheader("How Did Attack Types Change from 2024 to 2025?")
+
+attack_type = data["event_type"].astype("string").str.strip()
+attack_type = attack_type.replace("", pd.NA).fillna("Unknown / missing")
+attack_data = pd.DataFrame(
+    {
+        "year": pd.to_numeric(data["year"], errors="coerce"),
+        "attack_type": attack_type,
+    }
+)
+attack_counts = (
+    attack_data[attack_data["year"].isin([2024, 2025])]
+    .groupby(["attack_type", "year"])
+    .size()
+    .unstack(fill_value=0)
+    .reindex(columns=[2024, 2025], fill_value=0)
+)
+attack_comparison = pd.DataFrame(
+    {
+        "Attack type": attack_counts.index,
+        "2024 count": attack_counts[2024].astype(int).to_numpy(),
+        "2024 share (%)": (
+            attack_counts[2024] / records_2024 * 100
+        ).to_numpy(),
+        "2025 count": attack_counts[2025].astype(int).to_numpy(),
+        "2025 share (%)": (
+            attack_counts[2025] / records_2025 * 100
+        ).to_numpy(),
+    }
+)
+attack_comparison["Change (percentage points)"] = (
+    attack_comparison["2025 share (%)"] - attack_comparison["2024 share (%)"]
+)
+attack_comparison = attack_comparison.sort_values(
+    "Change (percentage points)", ascending=False
+).reset_index(drop=True)
+attack_comparison[["2024 share (%)", "2025 share (%)", "Change (percentage points)"]] = (
+    attack_comparison[
+        ["2024 share (%)", "2025 share (%)", "Change (percentage points)"]
+    ].round(1)
+)
+
+st.dataframe(attack_comparison, hide_index=True)
 
 st.subheader("Original Dataset")
 
