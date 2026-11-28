@@ -5,8 +5,10 @@ import time
 from dotenv import load_dotenv
 from langchain_google_genai import ChatGoogleGenerativeAI
 import altair as alt
+import numpy as np
 import pandas as pd
 import streamlit as st
+from scipy.stats import chi2_contingency
 
 st.set_page_config(
     page_title="Cyberattack Analysis",
@@ -206,6 +208,89 @@ attack_comparison[["2024 share (%)", "2025 share (%)", "Change (percentage point
 )
 
 st.dataframe(attack_comparison, hide_index=True)
+
+st.subheader("Statistical analysis")
+st.markdown(
+    "**Null hypothesis:** The distribution of event types among dataset records "
+    "is the same in 2024 and 2025. Year and event type are categorical "
+    "variables. The test uses the existing integer record counts and does not "
+    "merge records based on actor, date, or event type."
+)
+
+observed_counts = attack_counts[[2024, 2025]].astype(int)
+pearson_statistic, pearson_p_value, degrees_freedom, expected_counts_array = (
+    chi2_contingency(observed_counts.to_numpy(), correction=False)
+)
+expected_counts = pd.DataFrame(
+    expected_counts_array,
+    index=observed_counts.index,
+    columns=observed_counts.columns,
+)
+smallest_expected_count = expected_counts.to_numpy().min()
+expected_below_5 = int((expected_counts.to_numpy() < 5).sum())
+expected_below_1 = int((expected_counts.to_numpy() < 1).sum())
+
+st.write("Observed counts")
+st.dataframe(
+    observed_counts.rename_axis("Attack type").reset_index(), hide_index=True
+)
+st.write("Expected counts under the null hypothesis")
+st.dataframe(
+    expected_counts.round(1).rename_axis("Attack type").reset_index(),
+    hide_index=True,
+)
+st.caption(
+    f"Smallest expected count: {smallest_expected_count:.3f}. "
+    f"Expected-count cells below 5: {expected_below_5}; below 1: "
+    f"{expected_below_1}."
+)
+
+if expected_below_5 == 0:
+    test_method = "Pearson's chi-square test without continuity correction"
+    test_statistic = pearson_statistic
+    p_value = pearson_p_value
+else:
+    try:
+        from scipy.stats import MonteCarloMethod
+
+        monte_carlo_result = chi2_contingency(
+            observed_counts.to_numpy(),
+            correction=False,
+            method=MonteCarloMethod(
+                n_resamples=10_000, rng=np.random.default_rng(405)
+            ),
+        )
+    except (ImportError, TypeError, ValueError):
+        test_method = "Pearson's chi-square test (expected counts too small)"
+        test_statistic = pearson_statistic
+        p_value = pearson_p_value
+    else:
+        test_method = "Fixed-margin Monte Carlo test (10,000 resamples)"
+        test_statistic = monte_carlo_result.statistic
+        p_value = monte_carlo_result.pvalue
+
+cramers_v = (test_statistic / observed_counts.to_numpy().sum()) ** 0.5
+st.write(f"Method used: {test_method}.")
+if expected_below_5 == 0:
+    st.write(
+        f"Pearson's chi-square statistic: {test_statistic:.3f}; "
+        f"degrees of freedom: {degrees_freedom}; p value: {p_value:.3g}; "
+        f"Cramér's V: {cramers_v:.3f}."
+    )
+else:
+    st.write(
+        f"Test statistic: {test_statistic:.3f}; p value: {p_value:.3g}; "
+        f"Cramér's V: {cramers_v:.3f}."
+    )
+
+st.caption(
+    "The p value is exploratory because the dataset does not document a "
+    "campaign identifier, so independence among records cannot be verified. "
+    "The `slug` field is unique across the loaded rows and functions as a "
+    "record-level identifier, not a documented campaign ID. A single campaign "
+    "affecting several organizations could therefore contribute multiple "
+    "records and influence the counts."
+)
 
 st.subheader("Original Dataset")
 
